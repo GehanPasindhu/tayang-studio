@@ -101,8 +101,6 @@ install_macos() {
   fi
   rm -rf "$dir/$APP.app"
   mv "$TMP/app/$APP.app" "$dir/" || fail "couldn't write to $dir (set TAYANG_INSTALL_DIR to another folder)"
-  # Only browsers mark downloads for Gatekeeper, but clear the mark in case something added it.
-  xattr -dr com.apple.quarantine "$dir/$APP.app" 2>/dev/null || true
 
   say "Installed $APP $VERSION in $dir."
   if [ -z "${TAYANG_NO_LAUNCH:-}" ]; then open "$dir/$APP.app" 2>/dev/null || true; fi
@@ -155,7 +153,7 @@ install_linux() {
       elif has yum; then
         as_root yum install -y "$TMP/$file"
       else
-        as_root zypper --non-interactive install --allow-unsigned-rpm "$TMP/$file"
+        as_root zypper --non-interactive install "$TMP/$file"
       fi || fail "couldn't install $file"
       bin=tayang-studio
       ;;

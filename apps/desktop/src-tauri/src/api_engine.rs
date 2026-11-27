@@ -258,6 +258,21 @@ pub fn engine_asset(os: &str, arch: &str) -> Option<&'static str> {
     })
 }
 
+/// The SHA-256 of each release file for `ENGINE_VERSION`, taken from the release's published asset
+/// digests. The download is checked against it before anything is unpacked or run. Update these
+/// together with `ENGINE_VERSION`.
+pub fn engine_sha256(asset: &str) -> Option<&'static str> {
+    Some(match asset {
+        "opencode-darwin-arm64.zip" => "c1c9e62521192192ef4c3ed1355ada2144055bddb61682217e997b03c55203c1",
+        "opencode-darwin-x64-baseline.zip" => "e1235374cb7e712cdc15e21ba915a029a5d22312b460606d0783754739706775",
+        "opencode-windows-x64-baseline.zip" => "e4dac5cd38a182a24e7b3e18853f01d08cdb137e50b3bd1397c1a89e54d28c63",
+        "opencode-windows-arm64.zip" => "5d49139bd917511ff35a3c06065c9f47918346668f05ea020e778286f302fbb7",
+        "opencode-linux-x64-baseline.tar.gz" => "17c200fd4b2289954cc01552559f9b6d03ec157b2ddfb5eb54144f491656333d",
+        "opencode-linux-arm64.tar.gz" => "fae5be262d693b7c5e562856cc473e59e741772936db0c0600ac0d5ed5bd088b",
+        _ => return None,
+    })
+}
+
 pub fn engine_url(asset: &str) -> String {
     format!("{RELEASE_BASE}/v{ENGINE_VERSION}/{asset}")
 }
@@ -348,6 +363,7 @@ pub async fn install_engine(
         .ok_or("Your API isn't available for this computer's system yet")?;
     let root = engine_root(data_dir);
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let want = engine_sha256(asset).ok_or("No checksum is pinned for this download")?;
     let archive = root.join(format!("{asset}.part"));
     let mut resp = client
         .get(engine_url(asset))
@@ -357,16 +373,24 @@ pub async fn install_engine(
         .map_err(|e| format!("Couldn't download the engine: {e}"))?;
     let total = resp.content_length();
     {
+        use sha2::{Digest, Sha256};
         use std::io::Write;
         let mut f = std::fs::File::create(&archive).map_err(|e| e.to_string())?;
+        let mut hasher = Sha256::new();
         let mut done = 0u64;
         progress(0, total);
         while let Some(chunk) = resp.chunk().await.map_err(|e| format!("The download stopped: {e}"))? {
             f.write_all(&chunk).map_err(|e| e.to_string())?;
+            hasher.update(&chunk);
             done += chunk.len() as u64;
             progress(done, total);
         }
         f.flush().map_err(|e| e.to_string())?;
+        if format!("{:x}", hasher.finalize()) != want {
+            drop(f);
+            let _ = std::fs::remove_file(&archive);
+            return Err("The engine download didn't match its checksum, so it was discarded".into());
+        }
     }
     let final_dir = engine_binary(data_dir).parent().map(Path::to_path_buf).ok_or("bad engine path")?;
     let staging = root.join(format!("opencode-{ENGINE_VERSION}.tmp"));
@@ -499,6 +523,16 @@ mod tests {
         assert_eq!(engine_asset("linux", "x86_64"), Some("opencode-linux-x64-baseline.tar.gz"));
         assert_eq!(engine_asset("windows", "x86_64"), Some("opencode-windows-x64-baseline.zip"));
         assert_eq!(engine_asset("freebsd", "x86_64"), None);
+    }
+
+    #[test]
+    fn every_engine_download_has_a_pinned_checksum() {
+        for (os, arch) in [("macos", "aarch64"), ("macos", "x86_64"), ("windows", "x86_64"), ("windows", "aarch64"), ("linux", "x86_64"), ("linux", "aarch64")] {
+            let asset = engine_asset(os, arch).unwrap();
+            let sum = engine_sha256(asset).unwrap_or_else(|| panic!("no checksum for {asset}"));
+            assert_eq!(sum.len(), 64);
+            assert!(sum.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
         assert!(engine_url("opencode-darwin-arm64.zip").ends_with(&format!("/v{ENGINE_VERSION}/opencode-darwin-arm64.zip")));
     }
 
